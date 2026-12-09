@@ -115,6 +115,7 @@ h1{font-size:clamp(28px,6vw,40px);line-height:1.15;margin:0 0 8px;text-wrap:bala
 .grid .n{color:var(--mut);background:var(--bg);text-align:center;font-size:12px}
 .row{display:flex;align-items:center;gap:8px;margin:4px 0 10px}
 .slide{margin-bottom:14px}
+.simg{display:block;max-width:100%;height:auto;margin:10px auto 0;border-radius:10px}
 .slide h3{margin:0;font-size:15px;color:var(--p);flex:1}
 .small{min-height:40px;padding:0 12px;font-size:14px;border:1px solid var(--line);background:var(--paper)}
 .note{background:color-mix(in srgb,var(--acc) 8%,var(--paper));border:1px solid var(--line);border-radius:12px;padding:10px 14px;font-size:14px;margin-bottom:10px}
@@ -408,21 +409,44 @@ async function readPptx(buf){
     for(const s of pres.getElementsByTagName('p:sldId')){const t=map[s.getAttribute('r:id')];if(t)paths.push('ppt/'+t.replace(/^\/?ppt\//,'').replace(/^\.\.\//,''))}
   }catch(e){}
   if(!paths.length)paths=Object.keys(zip.files).filter(f=>/^ppt\/slides\/slide\d+\.xml$/.test(f)).sort((a,b)=>a.match(/\d+/)[0]-b.match(/\d+/)[0]);
-  const slides=[];
+  const slides=[],imgs=[];
+  const MIME={png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp',bmp:'image/bmp',svg:'image/svg+xml'};
+  (window._slideImgs||[]).flat().forEach(u=>URL.revokeObjectURL(u));
   for(const p of paths){
     const f=zip.file(p);if(!f)continue;
     const x=P.parseFromString(await f.async('string'),'application/xml');
+    const skip=new Set();
+    for(const ph of x.getElementsByTagName('p:ph')){if(['sldNum','ftr','dt'].includes(ph.getAttribute('type'))){let n=ph;while(n&&n.tagName!=='p:sp')n=n.parentNode;if(n)skip.add(n)}}
     const paras=[];
     for(const para of x.getElementsByTagName('a:p')){
-      let s='';for(const n of para.getElementsByTagName('*')){if(n.tagName==='a:t')s+=n.textContent;else if(n.tagName==='a:br')s+='\n'}
-      if(s.trim())paras.push(s.trim());
+      let n=para,bad=false;while(n){if(skip.has(n)){bad=true;break}n=n.parentNode}
+      if(bad)continue;
+      let t='';for(const e of para.getElementsByTagName('*')){if(e.tagName==='a:t'&&e.parentNode.tagName!=='a:fld')t+=e.textContent;else if(e.tagName==='a:br')t+='\n'}
+      if(t.trim())paras.push(t.trim());
     }
     slides.push(paras.join('\n'));
+    const urls=[];
+    try{
+      const relF=zip.file(p.replace(/slides\/(slide\d+\.xml)$/,'slides/_rels/$1.rels'));
+      if(relF){
+        const rels=P.parseFromString(await relF.async('string'),'application/xml'),rm={};
+        for(const r of rels.getElementsByTagName('Relationship'))rm[r.getAttribute('Id')]=r.getAttribute('Target');
+        for(const b of x.getElementsByTagName('a:blip')){
+          const t=rm[b.getAttribute('r:embed')];if(!t)continue;
+          const path=('ppt/slides/'+t).split('/').reduce((a,c)=>(c==='..'?a.pop():c&&c!=='.'&&a.push(c),a),[]).join('/');
+          const ext=path.split('.').pop().toLowerCase(),mf=zip.file(path);
+          if(!mf||!MIME[ext])continue;
+          urls.push(URL.createObjectURL(new Blob([await mf.async('uint8array')],{type:MIME[ext]})));
+        }
+      }
+    }catch(e){}
+    imgs.push(urls);
   }
+  window._slideImgs=imgs;
   allText=slides.map((s,i)=>'شريحة '+(i+1)+'\n'+(s||'(من غير نص)')).join('\n\n');
   window._slides=slides;
   return '<p class="hint">'+slides.length+' شريحة. كل شريحة ليها زرار نسخ لوحدها.</p>'+slides.map((s,i)=>
-    '<article class="sheet slide"><div class="row"><h3>شريحة '+(i+1)+'</h3><button class="small" data-s="'+i+'">نسخ</button></div><pre dir="auto">'+(s?esc(s):'<span style="color:var(--mut)">الشريحة دي مفيهاش نص</span>')+'</pre></article>').join('');
+    '<article class="sheet slide"><div class="row"><h3>شريحة '+(i+1)+'</h3>'+(s?'<button class="small" data-s="'+i+'">نسخ</button>':'')+'</div>'+(s?'<pre dir="auto">'+esc(s)+'</pre>':(imgs[i].length?'':'<span style="color:var(--mut)">الشريحة دي فاضية</span>'))+imgs[i].map(u=>'<img class="simg" src="'+u+'" alt="">').join('')+'</article>').join('');
 }
 
 function readTxt(buf){
@@ -461,7 +485,7 @@ function buildPrint(){
   else if(cur==='xlsx')h=wb.SheetNames.map((n,i)=>{
     const rows=rowsOf(n).slice(0,5000);
     return '<section class="psheet"'+(i?' style="break-before:page"':'')+'>'+(wb.SheetNames.length>1?'<h2>'+esc(n)+'</h2>':'')+'<table dir="auto">'+rows.map(r=>'<tr>'+r.map(c=>'<td>'+esc(c)+'</td>').join('')+'</tr>').join('')+'</table></section>'}).join('');
-  else if(cur==='pptx')h=window._slides.map((s,i)=>{const L=s.split('\n');return '<section class="pslide" dir="auto"><div class="pnum">شريحة '+(i+1)+'</div><h2>'+esc(L[0]||'')+'</h2><pre>'+esc(L.slice(1).join('\n'))+'</pre></section>'}).join('');
+  else if(cur==='pptx')h=window._slides.map((s,i)=>{const L=s.split('\n');return '<section class="pslide" dir="auto"><div class="pnum">شريحة '+(i+1)+'</div><h2>'+esc(L[0]||'')+'</h2><pre>'+esc(L.slice(1).join('\n'))+'</pre>'+((window._slideImgs||[])[i]||[]).map(u=>'<img src="'+u+'" style="display:block;max-width:100%;max-height:120mm;margin:6pt auto">').join('')+'</section>'}).join('');
   else h='<pre dir="auto">'+esc(allText)+'</pre>';
   $('printArea').innerHTML=h;
 }
@@ -540,10 +564,11 @@ function addTable(P,title,rows){
 const imgSize=src=>new Promise(r=>{const i=new Image();i.onload=()=>r([i.naturalWidth,i.naturalHeight]);i.onerror=()=>r(null);i.src=src});
 async function addImage(P,title,src){
   const d=await imgSize(src);if(!d)return;
-  let [w,h]=d,bw=9,bh=4.1,sc=Math.min(bw/w,bh/h);w*=sc;h*=sc;
+  const noTitle=title===base;
+  let [w,h]=d,bw=9.2,bh=noTitle?4.6:4.1,top=noTitle?0.35:1.1,sc=Math.min(bw/w,bh/h);w*=sc;h*=sc;
   const sl=P.addSlide({masterName:'C'});
-  sl.addText(title,tOpt(title,{x:0.5,y:0.3,w:9,h:0.7,fontSize:22,bold:true,valign:'middle',fit:'shrink'}));
-  sl.addImage({data:src,x:(10-w)/2,y:1.1+(bh-h)/2,w,h});
+  if(!noTitle)sl.addText(title,tOpt(title,{x:0.5,y:0.3,w:9,h:0.7,fontSize:22,bold:true,valign:'middle',fit:'shrink'}));
+  sl.addImage({data:src,x:(10-w)/2,y:top+(bh-h)/2,w,h});
 }
 async function makePpt(){
   need('jszip','pptxgen');const P=makeDeck();
